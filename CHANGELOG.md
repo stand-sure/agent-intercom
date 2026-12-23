@@ -4,6 +4,12 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ## [Unreleased]
 
+### Added
+- A pyxis manifest and icon for the push daemon in `packaging/`, so macOS Login Items can show a named, signed app. Not part of the npm package.
+
+### Fixed
+- `push install` and `push uninstall` refuse a locked launchd plist with a clear message. `push uninstall` used to stop the daemon and then crash.
+
 ### Changed
 - An address without a session (`claude`, `codex`, `gemini`) now prefers a session in the sender's project: one whose working directory is the sender's, or contains it, or lies inside it. The closest one wins, so a session started in a parent directory doesn't take mail meant for a session in the project itself. `/` and the home directory never count as a project, for the sender or a session. With several projects open, a reply no longer lands in whichever session of another project was active last. `mail_send` records the sender's working directory as `cwd` in each message. Without a session in the sender's project, or for mail from an older sender without `cwd`, the most recently active session gets it as before. `routes.json` and explicit `<name>.<session>` addresses still take precedence.
 
