@@ -1,0 +1,18 @@
+# pyxis manifest for the push daemon's LaunchAgent: the source of truth for its env and logs.
+# The installed plist is uchg-locked: edit this file and have pyxis reinstall it.
+# Imported by `pyxis import` from the live dev.agent-intercom.pushd plist.
+
+[app]
+id = "dev.agent-intercom.pushd"
+name = "NMIL Agent Intercom"
+icon = "agent-intercom-pushd.png"
+arguments = ["~/.local/bin/node","~/services/agent-intercom/pushd.js"]
+
+[launchd]
+label = "dev.agent-intercom.pushd"
+log_path = "~/Library/Logs/agent-intercom-pushd.log"
+keep_alive = true
+run_at_load = true
+
+[launchd.environment]
+PATH = "~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"

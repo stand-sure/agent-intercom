@@ -95,6 +95,18 @@ function uninstallGemini() {
   console.log('gemini: removed session hook');
 }
 
+// pyxis locks the plist it installs (chflags uchg). Check before launchctl runs, so a refusal
+// never leaves the daemon stopped.
+function refuseLockedPlist() {
+  try {
+    fs.closeSync(fs.openSync(LAUNCHD_PLIST, 'r+'));
+  } catch (e) {
+    if (e.code !== 'EPERM') return;
+    console.error(`push: ${LAUNCHD_PLIST} is locked, so another tool manages this daemon.\nWith pyxis, edit packaging/agent-intercom-pushd.pyxis.toml and run "pyxis install" or "pyxis uninstall" on it.`);
+    process.exit(1);
+  }
+}
+
 // The push daemon has to outlive npx's cache, so it runs from a stable checkout or global install.
 function pushInstall() {
   if (__dirname.includes(`${path.sep}_npx${path.sep}`)) {
@@ -105,6 +117,7 @@ function pushInstall() {
   const script = path.join(__dirname, 'pushd.js');
   const envPath = [path.dirname(node), path.join(os.homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].join(':');
   if (process.platform === 'darwin') {
+    refuseLockedPlist();
     const log = path.join(os.homedir(), 'Library', 'Logs', 'agent-intercom-pushd.log');
     fs.mkdirSync(path.dirname(LAUNCHD_PLIST), { recursive: true });
     fs.writeFileSync(LAUNCHD_PLIST, `<?xml version="1.0" encoding="UTF-8"?>
@@ -143,6 +156,7 @@ WantedBy=default.target
 
 function pushUninstall() {
   if (fs.existsSync(LAUNCHD_PLIST)) {
+    refuseLockedPlist();
     spawnSync('launchctl', ['bootout', `gui/${process.getuid()}`, LAUNCHD_PLIST], { stdio: 'ignore' });
     fs.unlinkSync(LAUNCHD_PLIST);
     console.log('push: launchd daemon removed');
