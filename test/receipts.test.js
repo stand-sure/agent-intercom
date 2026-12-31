@@ -260,8 +260,8 @@ test('a failed push does not count, and is not shown as a repeat later', async (
   await scan('claude.a');
   assert.strictEqual(where('claude.a', id), 'inbox');
   bad.save();
-  await new Promise((r) => setTimeout(r, 120));
-  await scan('claude.a');
+  // The daemon's own retry delivers it; a scan from here would return at once while that one is running.
+  for (let i = 0; i < 500 && where('claude.a', id) !== 'pushed'; i++) await new Promise((r) => setTimeout(r, 10));
   assert.strictEqual(where('claude.a', id), 'pushed');
   assert.doesNotMatch(bad.text(), /repeat/);
 });
