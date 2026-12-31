@@ -17,7 +17,7 @@ test('every version string matches package.json, and the changelog has an entry 
 });
 
 test('the npm package includes every file the code needs at run time', () => {
-  for (const f of ['cli.js', 'server.js', 'pushd.js', 'codex-ws.js', 'agy-register.sh', 'bridge.sh']) {
+  for (const f of ['cli.js', 'server.js', 'pushd.js', 'receipts.js', 'codex-ws.js', 'agy-register.sh', 'bridge.sh']) {
     assert.ok(pkg.files.includes(f), `${f} is missing from "files" in package.json`);
     assert.ok(fs.existsSync(path.join(ROOT, f)), `${f} does not exist`);
   }

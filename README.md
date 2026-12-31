@@ -45,7 +45,7 @@ Using Claude Code only? Install it as a plugin instead:
 
 <sub>On Claude Code older than 2.1.275: <code>/plugin marketplace add iambashar/agent-intercom</code>, then <code>/plugin install agent-intercom@agent-intercom</code>. The plugin also adds a skill that teaches Claude the mailbox conventions.</sub>
 
-The `npx` command registers the MCP server with every CLI it finds. Restart them, and each agent gets three tools: `mail_send`, `mail_check` and `mail_peers`. Then ask in plain words:
+The `npx` command registers the MCP server with every CLI it finds. Restart them, and each agent gets four tools: `mail_send`, `mail_check`, `mail_ack` and `mail_peers`. Then ask in plain words:
 
 > **You → Claude:** Ask codex to review the diff in `src/parser.ts` and wait for its answer.
 
@@ -144,8 +144,9 @@ Give each client its own `AGENT_NAME`. The Devin CLI, for example, also loads th
 
 | Tool | What it does |
 | --- | --- |
-| `mail_send(to, body, reply_to?)` | Drop a message in another agent's inbox |
+| `mail_send(to, body, reply_to?, needs_ack?)` | Drop a message in another agent's inbox; with `needs_ack` it stays open until the receiver confirms it ([receipts](docs/live-push.md#receipts)) |
 | `mail_check(wait_seconds?)` | Read and consume your messages; with `wait_seconds` (max 300) it blocks until one arrives, also with live push on |
+| `mail_ack(id)` | Confirm that you have seen a message that asks for it |
 | `mail_peers()` | List known agents |
 
 <a id="how-push-works"></a>

@@ -4,6 +4,9 @@ All notable changes to this project. Versions follow [semver](https://semver.org
 
 ## [Unreleased]
 
+### Added
+- Receipts. A message sent with `needs_ack: true` stays open until the receiver confirms it with the new `mail_ack` tool, answers it, or reads it with `mail_check`. Until then the push daemon pushes it again if its session ended, and once after 10 minutes, and tells the sender after 20 minutes. Other messages work as before. See [docs/live-push.md](docs/live-push.md#receipts).
+
 ## [0.4.1] - 2026-12-24
 
 ### Added

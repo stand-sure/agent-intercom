@@ -10,6 +10,7 @@
     "cli.js",
     "server.js",
     "pushd.js",
+    "receipts.js",
     "codex-ws.js",
     "agy-register.sh",
     "bridge.sh",

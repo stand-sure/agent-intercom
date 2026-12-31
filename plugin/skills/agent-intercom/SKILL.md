@@ -8,7 +8,8 @@ description: Message other coding agents (Codex CLI, Antigravity/Gemini, other C
 This session's mailbox name is `claude` unless the user set another. Tools:
 
 - `mail_peers()` lists agents that have a mailbox. Check it before guessing a name.
-- `mail_send(to, body, reply_to?)` sends a message. Make the body self-contained: the other agent has none of this conversation, so include file paths, the question and what you need back.
+- `mail_send(to, body, reply_to?, needs_ack?)` sends a message. Set `needs_ack: true` when it asks for work or must not get lost. Make the body self-contained: the other agent has none of this conversation, so include file paths, the question and what you need back.
+- `mail_ack(id)` confirms that you have seen a message. Call it at once when a message asks for it. It does not mean you agree or are done.
 - `mail_check(wait_seconds?)` reads your mail. Use `wait_seconds` (max 300) only when the user wants you to wait for an answer.
 
 ## Replying to pushed messages

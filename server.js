@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 // agent-intercom: tiny file-backed mailbox exposed as an MCP stdio server.
-// Any MCP client (Claude Code, Codex CLI) sets AGENT_NAME and gets the same three tools.
+// Any MCP client (Claude Code, Codex CLI) sets AGENT_NAME and gets the same four tools.
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const receipts = require('./receipts.js');
 
 const ROOT = process.env.AGENT_MAIL_DIR || path.join(os.homedir(), '.agent-mail');
 // Names become directory names under ROOT: dot-separated segments of [A-Za-z0-9_-], so "." and ".." can't escape it.
@@ -50,6 +51,7 @@ const TOOLS = [
         to: { type: 'string', pattern: '^[\\w-]+(\\.[\\w-]+)*$', description: 'Recipient agent name as listed by mail_peers, e.g. "codex", "claude" or "gemini". Letters, digits, _ and -, with optional .suffix segments.' },
         body: { type: 'string', minLength: 1, description: 'Message text, in plain text or Markdown. Include everything the recipient needs, since it cannot see your conversation.' },
         reply_to: { type: 'string', description: 'Optional. The id of the message you are answering (the value in [brackets] from mail_check), so the recipient can match the reply to its question.' },
+        needs_ack: { type: 'boolean', default: false, description: 'Optional. Set it to true when the message asks for work or must not get lost. The recipient is asked to confirm that it saw the message. With live push on, an unconfirmed message is pushed again after 10 minutes or when its session is replaced, and you are told after 20 minutes. Only for claude, codex and gemini names.' },
       },
       required: ['to', 'body'],
       additionalProperties: false,
@@ -75,6 +77,22 @@ const TOOLS = [
     annotations: { title: 'Read new messages', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
+    name: 'mail_ack',
+    title: 'Confirm a message',
+    description:
+      'Confirm that you have seen a message whose text asks for it, so that it is not sent to you again and its sender is not told that it got lost. ' +
+      'It does not mean that you agree or have done the work, so call it at once, before you start. ' +
+      'Answering with mail_send and reply_to, or reading the message with mail_check, confirms it too. ' +
+      'Returns "confirmed <id> from <sender>".',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: 'The id of the message, as shown in its first line.' } },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    annotations: { title: 'Confirm a message', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: 'mail_peers',
     title: 'List agents on the mailbox',
     description:
@@ -89,22 +107,24 @@ const TOOLS = [
 
 let lastSent = 0;
 
-function send({ to, body, reply_to }) {
+function send({ to, body, reply_to, needs_ack }) {
   if (typeof to !== 'string' || !NAME.test(to.trim())) {
     throw new Error(`invalid recipient ${JSON.stringify(to)}: names use letters, digits, _ and -, with optional .session suffixes; call mail_peers for valid names`);
   }
   to = to.trim();
   if (typeof body !== 'string' || !body) throw new Error('body must be a non-empty string');
   if (reply_to != null && typeof reply_to !== 'string') throw new Error('reply_to must be a message id (a string)');
+  if (needs_ack != null && typeof needs_ack !== 'boolean') throw new Error('needs_ack must be true or false');
   ensure(dir(to, 'inbox'));
   lastSent = Math.max(Date.now(), lastSent + 1); // ids sort by time, so two sends in one millisecond must differ
   const id = `${lastSent}-${crypto.randomBytes(3).toString('hex')}`;
   // cwd: the sender's working directory (its project), so the push daemon can prefer a recipient session in
   // the same project when the address names no session.
-  const msg = { id, from: ME, to, body, reply_to: reply_to || null, sent: new Date().toISOString(), cwd: process.cwd() };
+  const msg = { id, from: ME, to, body, reply_to: reply_to || null, sent: new Date().toISOString(), cwd: process.cwd(), ...(needs_ack && { needs_ack }) };
   const tmp = path.join(dir(to, 'inbox'), `.${id}.tmp`);
   fs.writeFileSync(tmp, JSON.stringify(msg));
   fs.renameSync(tmp, path.join(dir(to, 'inbox'), `${id}.json`)); // atomic: reader never sees half a file
+  if (reply_to) receipts.confirm(ROOT, ME, reply_to, to);
   const [, kind, session] = to.match(/^(claude|codex|gemini)\.(.+)/) || [];
   const note = fs.existsSync(path.join(ROOT, to, 'alive')) ? ''
     : kind ? ` (session address: delivered by live push only if a session named "${session}" is open now; mail_check as "${kind}" does not read it)`
@@ -112,12 +132,34 @@ function send({ to, body, reply_to }) {
   return `sent ${id} to ${to}${note}`;
 }
 
+function ack({ id }) {
+  const from = receipts.confirm(ROOT, ME, id);
+  if (from) return `confirmed ${id} from ${from}`;
+  if (receipts.isRead(ROOT, ME, id)) return `${id} is already confirmed, or did not ask for it`;
+  throw new Error(`no message ${JSON.stringify(id)} for you; use the id from the first line of the message`);
+}
+
+// Messages that were pushed into this agent's session but not confirmed. Reading them here confirms them. Only for a
+// name like claude.x: several sessions can share a plain one, and another session must not take this one's work.
+function drainPushed() {
+  if (!ME.includes('.')) return [];
+  let files = [];
+  try { files = fs.readdirSync(dir(ME, 'pushed')).filter((f) => f.endsWith('.json')).sort(); } catch {}
+  return files.flatMap((f) => {
+    const dest = path.join(dir(ME, 'read'), f);
+    try {
+      fs.renameSync(path.join(dir(ME, 'pushed'), f), dest);
+      return [`(This one was also pushed into your session.)\n${show(JSON.parse(fs.readFileSync(dest, 'utf8')))}`];
+    } catch { return []; }
+  });
+}
+
 function drain() {
   const inbox = dir(ME, 'inbox');
   ensure(inbox); // the mailbox may have been deleted since startup
   ensure(dir(ME, 'read'));
   const files = fs.readdirSync(inbox).filter((f) => f.endsWith('.json')).sort();
-  const msgs = [];
+  const msgs = drainPushed();
   for (const f of files) {
     // Rename first: whoever wins the rename (this or the push daemon's claim) is the one that delivers it.
     const dest = path.join(dir(ME, 'read'), f);
@@ -190,7 +232,7 @@ async function handle(req) {
         protocolVersion: req.params?.protocolVersion || '2025-06-18',
         capabilities: { tools: {} },
         serverInfo: { name: 'agent-intercom', version: require('./package.json').version },
-        instructions: `You are agent "${ME}" on a mailbox shared with other coding agents. Use mail_peers to see who is there, mail_send to message one, and mail_check to read replies.`,
+        instructions: `You are agent "${ME}" on a mailbox shared with other coding agents. Use mail_peers to see who is there, mail_send to message one, mail_check to read replies, and mail_ack to confirm a message that asks for it.`,
       };
     case 'tools/list':
       return { tools: TOOLS };
@@ -202,6 +244,7 @@ async function handle(req) {
           const got = await check(a, req.id);
           return got === undefined ? undefined : text(got);
         }
+        if (name === 'mail_ack') return text(ack(a));
         if (name === 'mail_peers') return text(peers());
         throw new Error(`unknown tool ${name}`);
       } catch (e) {
