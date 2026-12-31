@@ -223,6 +223,17 @@ test('after 20 minutes the sender is told once, whether or not a session got it'
   assert.match(notices.find((m) => m.reply_to === waiting).body, /no session/);
 });
 
+test('the notice goes to the session in the project it was sent from, not to the most recent one', async (t) => {
+  const mine = claudeSession(t, 'mine', { at: 1 }), other = claudeSession(t, 'other', { at: 9 });
+  mine.save({ cwd: path.join(tmp, 'proj') });
+  other.save({ cwd: path.join(tmp, 'elsewhere') });
+  drop('claude.nobody', 'work', { from: 'claude', cwd: path.join(tmp, 'proj') });
+  await checkReceipts(Date.now() + 21 * MIN);
+  await scan('claude');
+  assert.match(mine.text(), /Not confirmed/);
+  assert.strictEqual(other.text(), '');
+});
+
 test('a sender name that is not a mailbox name gets no notice, and nothing is written outside the mailbox', async (t) => {
   drop('claude.nobody', 'work', { from: '../evil' });
   await checkReceipts(Date.now() + 21 * MIN);

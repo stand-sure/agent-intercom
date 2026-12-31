@@ -324,6 +324,7 @@ function tellSender(name, m, state) {
     : 'It is still in the inbox: no session has received it.';
   writeJson(path.join(ROOT, m.from, 'inbox', `${id}.json`), {
     id, from: 'agent-intercom', to: m.from, reply_to: m.id, sent: new Date().toISOString(),
+    cwd: m.cwd, // so that a plain name such as claude reaches the session that sent the message
     body: `Not confirmed: your message ${m.id} to ${name}. ${what} It stays open, and you get this notice only once. No reply is needed.`,
   });
   log(`${m.id} -> ${name}: not confirmed, told ${m.from}`);
