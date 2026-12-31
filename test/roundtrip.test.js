@@ -43,7 +43,7 @@ test('claude and codex exchange messages', async () => {
   await codex.init();
 
   const tools = (await claude.list()).result.tools.map((t) => t.name);
-  assert.deepStrictEqual(tools, ['mail_send', 'mail_check', 'mail_peers']);
+  assert.deepStrictEqual(tools, ['mail_send', 'mail_check', 'mail_ack', 'mail_peers']);
 
   await claude.call('mail_send', { to: 'codex', body: 'review foo.py' });
   const got = await codex.call('mail_check');

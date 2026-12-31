@@ -1,4 +1,4 @@
-// server.js on its own: edge cases of the three tools, with one MCP stdio process per agent.
+// server.js on its own: edge cases of the four tools, with one MCP stdio process per agent.
 const test = require('node:test');
 const assert = require('node:assert');
 const { spawn, spawnSync } = require('node:child_process');

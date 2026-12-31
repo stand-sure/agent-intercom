@@ -18,6 +18,7 @@ const net = require('net');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
+const receipts = require('./receipts.js');
 
 const ROOT = path.resolve(process.env.AGENT_MAIL_DIR || path.join(os.homedir(), '.agent-mail'));
 const CLAUDE_DIR = path.resolve(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'));
@@ -75,11 +76,14 @@ function pick(list, want, exact, prefix, cwd) {
 
 // Claude Code wraps whatever arrives on its socket in a note that it came from "another Claude session", so mail for
 // Claude names the real sender.
-function render(m, kind) {
+// `state` is given for a message that needs a receipt (see "Receipts" below).
+function render(m, kind, state) {
   const origin = kind === 'claude'
     ? `Sent by the agent "${m.from}" through agent-intercom. Claude Code describes everything on this route as coming from another Claude session, whoever sent it.`
     : 'This came from another AI agent through agent-intercom.';
-  return `[agent-intercom] message ${m.id} from ${m.from}${m.reply_to ? ` (re ${m.reply_to})` : ''}:\n${m.body}\n\n` +
+  const receipt = !state ? '' : `\n\n(The sender needs to know that you have seen this: call mail_ack with id "${m.id}" now, before you start on it. A reply with reply_to "${m.id}" counts too.` +
+    `${state.pushes > 1 ? ' This is a repeat, because the message was not confirmed. If you have already handled it, only confirm it.' : ''})`;
+  return `[agent-intercom] message ${m.id} from ${m.from}${m.reply_to ? ` (re ${m.reply_to})` : ''}:\n${m.body}${receipt}\n\n` +
     `(${origin} Reply with the mail_send tool: to "${m.from}", reply_to "${m.id}".)`;
 }
 
@@ -102,8 +106,9 @@ function claudeSessions() {
 
 // A profile name wins over a session name, because session names change. Mail that names no session never goes to a
 // profile, which may run another model.
-function claudeTarget(want, cwd) {
+function claudeTarget(want, cwd, key) {
   const all = claudeSessions();
+  if (key) return all.find((s) => sessionKey(s) === key);
   const named = want ? all.filter((s) => s.profile === want) : all.filter((s) => !s.profile);
   if (!want || named.length) return pick(named, want, () => true, () => false, cwd);
   return pick(all, want, (x, w) => x.name === w, (x, w) => x.sessionId?.startsWith(w), cwd);
@@ -111,12 +116,12 @@ function claudeTarget(want, cwd) {
 
 // The socket never acknowledges a message, so the best available check is that the session kept the
 // connection open after reading both lines; one that drops or errors instead counts as a failed push.
-function claudePush(sess, m) {
+function claudePush(sess, m, state) {
   const hash = crypto.createHash('sha256').update(path.resolve(sess.messagingSocketPath)).digest('hex');
   const key = readJson(path.join(sess.dir, `${sess.pid}.${hash}.key`));
   if (!key?.peerToken) throw new Error(`no peer key for claude pid ${sess.pid}`);
   // Built before connecting: an exception inside the connect callback would take the daemon down.
-  const user = JSON.stringify({ type: 'user', message: { role: 'user', content: render(m, 'claude') }, from: `agent-intercom:${m.from}` });
+  const user = JSON.stringify({ type: 'user', message: { role: 'user', content: render(m, 'claude', state) }, from: `agent-intercom:${m.from}` });
   return new Promise((resolve, reject) => {
     let done = false;
     const finish = (err) => {
@@ -167,7 +172,7 @@ async function codexSession() {
 }
 
 // Returns a target with push()/close(), or null when no loaded thread matches.
-async function codexTarget(want, cwd) {
+async function codexTarget(want, cwd, key) {
   const s = await codexSession();
   if (!s) return null;
   try {
@@ -184,14 +189,15 @@ async function codexTarget(want, cwd) {
       if (t && !t.ephemeral) threads.push({ ...t, t: t.updatedAt || 0 });
     }
     if (failed && failed === loaded.length) throw new Error(`codex: none of the ${failed} loaded threads could be read`);
-    const th = pick(threads, want, (t, w) => t.id === w, (t, w) => t.id.startsWith(w), cwd);
+    const th = key ? threads.find((t) => t.id === key) : pick(threads, want, (t, w) => t.id === w, (t, w) => t.id.startsWith(w), cwd);
     if (!th) { s.close(); return null; }
     // Without a reply to one of these the thread may or may not have the message, unless it was never sent.
     const submit = (method, params) => s.call(method, params).catch((e) => { e.unknown = e.sent !== false; throw e; });
     return {
+      key: th.id,
       close: s.close,
-      async push(m) {
-        const input = [{ type: 'text', text: render(m) }];
+      async push(m, state) {
+        const input = [{ type: 'text', text: render(m, 'codex', state) }];
         // Old daemons have no thread.status, so look for a running turn unless the thread is known to be idle.
         const turnId = th.status?.type === 'idle' ? null : await codexActiveTurn(s, th.id).catch((e) => {
           log(`codex turn lookup ${th.id} failed, trying turn/start: ${e.message}`);
@@ -234,7 +240,7 @@ function agyError(err, stderr = '') {
   return Object.assign(new Error(`agentapi: ${why}${detail && `: ${detail}`}`), { unknown: timedOut });
 }
 
-function agyPush(sess, m) {
+function agyPush(sess, m, state) {
   return new Promise((resolve, reject) => {
     const done = (err, out, stderr) => {
       if (err) return reject(agyError(err, stderr));
@@ -245,7 +251,7 @@ function agyPush(sess, m) {
       resolve(`agy conversation ${sess.conversationId} (pid ${sess.pid})`);
     };
     try {
-      execFile(AGY, ['agentapi', 'send-message', sess.conversationId, render(m)], {
+      execFile(AGY, ['agentapi', 'send-message', sess.conversationId, render(m, 'gemini', state)], {
         env: { ...process.env, ANTIGRAVITY_LS_ADDRESS: sess.lsAddress, ANTIGRAVITY_CSRF_TOKEN: sess.csrfToken },
         timeout: AGY_TIMEOUT_MS,
         killSignal: 'SIGKILL', // an agy that ignored SIGTERM would hold up this mailbox name for as long as it ran
@@ -254,15 +260,17 @@ function agyPush(sess, m) {
   });
 }
 
-async function target(kind, want, cwd) {
+// With `key`, only the session that has that key (see sessionKey).
+async function target(kind, want, cwd, key) {
   if (kind === 'claude') {
-    const s = claudeTarget(want, cwd);
-    return s && { push: (m) => claudePush(s, m) };
+    const s = claudeTarget(want, cwd, key);
+    return s && { key: sessionKey(s), push: (m, state) => claudePush(s, m, state) };
   }
-  if (kind === 'codex') return codexTarget(want, cwd);
+  if (kind === 'codex') return codexTarget(want, cwd, key);
   if (kind === 'gemini') {
-    const s = pick(agySessions(), want, (x, w) => x.name === w, (x, w) => x.conversationId.startsWith(w), cwd);
-    return s && { push: (m) => agyPush(s, m) };
+    const all = agySessions();
+    const s = key ? all.find((x) => sessionKey(x) === key) : pick(all, want, (x, w) => x.name === w, (x, w) => x.conversationId.startsWith(w), cwd);
+    return s && { key: sessionKey(s), push: (m, state) => agyPush(s, m, state) };
   }
   return null;
 }
@@ -277,6 +285,93 @@ function readMessage(name, file) {
   return null;
 }
 
+// ---- Receipts ----
+// A pushed message that needs a receipt waits in pushed/ until the receiver confirms it (receipts.js). What this daemon
+// did with it is in <mailbox>/receipts/<id>.json, which only the daemon writes, so a restart doesn't lose it:
+// { pushes, at, session, repeated, notified }. The message file itself is only ever renamed.
+const REPEAT_MS = 600000; // push once more when a message is not confirmed for this long
+const NOTICE_MS = 1200000; // tell the sender when it is not confirmed this long after it was sent
+const MAX_PUSHES = 4;
+const RECEIPT_CHECK_MS = 30000;
+const stateFile = (name, id) => path.join(ROOT, name, 'receipts', `${id}.json`);
+const readState = (name, id) => ({ pushes: 0, ...readJson(stateFile(name, id)) });
+
+function writeJson(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const part = path.join(path.dirname(file), `.${path.basename(file, '.json')}.tmp`);
+  fs.writeFileSync(part, JSON.stringify(value));
+  fs.renameSync(part, file);
+}
+
+// Identifies one run of a session. After a restart or /clear it is another one, which may not know the message.
+const sessionKey = (s) => `${s.pid}:${s.sessionId || s.conversationId}`;
+
+// Whether the session a message was pushed into has ended. In doubt it hasn't: its registration may be unreadable for a
+// moment. A Codex thread keeps its messages across restarts and confirms each push, so it never counts as ended.
+function sessionEnded(kind, key) {
+  if (kind === 'codex') return false;
+  const pid = Number(key.split(':')[0]);
+  if (!alive(pid)) return true;
+  const same = (kind === 'claude' ? claudeSessions() : agySessions()).filter((s) => s.pid === pid);
+  return same.length > 0 && !same.some((s) => sessionKey(s) === key);
+}
+
+function tellSender(name, m, state) {
+  if (!receipts.NAME.test(m.from)) return;
+  const id = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+  const what = state.pushes
+    ? `It was pushed into a session ${state.pushes === 1 ? 'once' : `${state.pushes} times`}, last at ${new Date(state.at).toISOString()}.`
+    : 'It is still in the inbox: no session has received it.';
+  writeJson(path.join(ROOT, m.from, 'inbox', `${id}.json`), {
+    id, from: 'agent-intercom', to: m.from, reply_to: m.id, sent: new Date().toISOString(),
+    body: `Not confirmed: your message ${m.id} to ${name}. ${what} It stays open, and you get this notice only once. No reply is needed.`,
+  });
+  log(`${m.id} -> ${name}: not confirmed, told ${m.from}`);
+}
+
+const jsonFiles = (dir) => { try { return fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort(); } catch { return []; } };
+
+async function checkMailbox(name, now) {
+  const at = (sub, f) => path.join(ROOT, name, sub, f);
+  let waiting = false;
+  for (const sub of ['pushed', 'inbox']) {
+    for (const f of jsonFiles(path.join(ROOT, name, sub))) {
+      try { if (!fs.lstatSync(at(sub, f)).isFile()) continue; } catch { continue; }
+      const m = readMessage(name, at(sub, f));
+      if (m?.needs_ack !== true) continue;
+      const id = path.basename(f, '.json');
+      const state = readState(name, id);
+      if (!state.notified && now - Date.parse(m.sent) >= NOTICE_MS) {
+        tellSender(name, m, state);
+        state.notified = true;
+        writeJson(stateFile(name, id), state);
+      }
+      if (sub === 'inbox') { waiting = true; continue; }
+      const ended = state.session && sessionEnded(name.split('.')[0], state.session);
+      const late = !state.repeated && now - (state.at || 0) >= REPEAT_MS;
+      if (state.pushes >= MAX_PUSHES || !(ended || late)) continue;
+      writeJson(stateFile(name, id), { ...state, session: ended ? undefined : state.session, repeated: state.repeated || !ended });
+      try { fs.renameSync(at('pushed', f), at('inbox', f)); waiting = true; } catch {} // confirmed just now
+    }
+  }
+  for (const f of jsonFiles(path.join(ROOT, name, 'receipts'))) {
+    if (![at('pushed', f), at('inbox', f), `${at('inbox', f)}.pushing`].some((p) => fs.existsSync(p))) fs.rmSync(at('receipts', f), { force: true });
+  }
+  // Also delivers mail that waited for a session: nothing else tells the daemon that a Claude session has started.
+  if (waiting) await scan(name);
+}
+
+let checking = false;
+async function checkReceipts(now = Date.now()) {
+  if (checking || stopping) return; // a slow push must not make checks pile up
+  checking = true;
+  try {
+    for (const name of agents()) {
+      try { await checkMailbox(name, now); } catch (e) { log(`receipts of ${name} not checked: ${e.message}`); }
+    }
+  } finally { checking = false; }
+}
+
 let stopping = false; // set by the first SIGTERM or SIGINT: no new push is started
 const claims = new Set(); // the .pushing files this process is working on right now
 const parked = new Set(); // files this process must not push again: the session has the message, or may have it
@@ -288,7 +383,12 @@ async function deliver(name, file) {
   if (!m) return;
   const addressed = rest.join('.'), r = addressed ? {} : routes();
   const want = addressed || r[kind];
-  const t = await target(kind, want, m.cwd);
+  // An answer confirms the message it answers, also when the answering agent's server is older than receipts.
+  if (m.reply_to) receipts.confirm(ROOT, m.from, m.reply_to, name);
+  const id = path.basename(file, '.json');
+  const before = m.needs_ack === true ? readState(name, id) : null;
+  // A repeat goes to the session that got the message before, not to whichever is the most recent now.
+  const t = (before?.session && await target(kind, want, m.cwd, before.session)) || await target(kind, want, m.cwd);
   if (!t) {
     const asked = want ? ` named ${JSON.stringify(want)} (from ${addressed ? 'the address' : 'routes.json'})` : '';
     return noteOnce(file, asked, `${m.id} -> ${name}: no live session${asked}, left in inbox`);
@@ -298,22 +398,32 @@ async function deliver(name, file) {
     if (stopping) return;
     try { fs.renameSync(file, claimed); } catch { return; } // mail_check took it first
     claims.add(claimed);
+    // Written before the push, so that a crash during it is counted.
+    const state = before && { ...before, pushes: before.pushes + 1, at: Date.now(), session: t.key };
     let where;
-    try { where = await t.push(m); } catch (e) {
+    try {
+      if (state) writeJson(stateFile(name, id), state);
+      where = await t.push(m, state).catch((e) => {
+        if (state && e.unknown) return `${name}, outcome unknown (${e.message})`; // the receipt will tell
+        throw e;
+      });
+    } catch (e) {
       if (e.unknown) parked.add(file);
       try { fs.renameSync(claimed, file); } catch {}
+      if (state) try { writeJson(stateFile(name, id), before); } catch {}
       if (!e.unknown) throw e;
       return log(`${m.id} -> ${name}: push outcome unknown (${e.message}); left in inbox for mail_check, and this daemon will not push it again, to avoid a duplicate`);
     }
     try {
-      const read = path.join(ROOT, name, 'read');
-      fs.mkdirSync(read, { recursive: true });
-      fs.renameSync(claimed, path.join(read, path.basename(file)));
+      const dest = path.join(ROOT, name, state ? 'pushed' : 'read');
+      fs.mkdirSync(dest, { recursive: true });
+      fs.renameSync(claimed, path.join(dest, path.basename(file)));
     } catch (e) {
+      if (state && e.code === 'ENOENT') return log(`${m.id} ${m.from} -> ${name}: pushed into ${where}, already confirmed`);
       parked.add(file);
       return log(`${m.id} ${m.from} -> ${name}: pushed into ${where}, but the file could not be moved to read/: ${e.message}`);
     }
-    log(`${m.id} ${m.from} -> ${name}: pushed into ${where}`);
+    log(`${m.id} ${m.from} -> ${name}: pushed into ${where}${state ? `, waiting for confirmation (push ${state.pushes})` : ''}`);
   } finally { claims.delete(claimed); t.close?.(); }
 }
 
@@ -492,9 +602,10 @@ function main() {
   if (WATCH_DIRS) setInterval(checkRoot, 2000).unref(); // not every platform reports the end of a watched folder
   // Mail that arrived while the daemon was down.
   for (const n of agents()) scan(n);
+  setInterval(() => checkReceipts().catch((e) => log(`receipts not checked: ${e.message}`)), RECEIPT_CHECK_MS).unref(); // the first check is a moment later, when claims are back
   log(`agent-intercom pushd watching ${ROOT}${WATCH_DIRS ? ` (${watchers.size} folder${watchers.size === 1 ? '' : 's'})` : ''}`);
 }
 
 if (require.main === module) main();
 
-module.exports = { deliver, scan, render, main, recoverClaims, claims };
+module.exports = { deliver, scan, checkReceipts, render, main, recoverClaims, claims };

@@ -1,7 +1,7 @@
 {
   "name": "agent-intercom",
   "version": "0.4.1",
-  "description": "Mailbox tools (mail_send, mail_check, mail_peers) so this Claude Code session can message Codex, Antigravity and other Claude sessions.",
+  "description": "Mailbox tools (mail_send, mail_check, mail_ack, mail_peers) so this Claude Code session can message Codex, Antigravity and other Claude sessions.",
   "author": {
     "name": "Mk Bashar",
     "url": "https://github.com/iambashar"

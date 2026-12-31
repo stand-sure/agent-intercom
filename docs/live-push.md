@@ -18,7 +18,7 @@ A message can arrive a second time, for example when:
 - the daemon crashed or was killed after the session got the text but before the file moved to `read/`;
 - a push ended without a clear result: the `agy` call timed out, or Codex did not answer `turn/start` or `turn/steer`, or dropped the connection after the request was sent. The daemon logs `push outcome unknown (...)`, puts the file back in the inbox and does not push it again until it is restarted, but `mail_check` can still read it.
 
-The message file is never deleted.
+The message file is never deleted. A message sent with `needs_ack` takes another path, see [Receipts](#receipts).
 
 If no matching session is open, the message stays in the inbox, and the log names the session that was asked for. Mail for `claude.<name>`, `codex.<prefix>` or `gemini.<name>` is delivered only by push: `mail_check` as `claude` reads only the `claude` inbox. Opening the session later does not deliver its mail by itself. That happens when another message for the same address arrives or the daemon restarts. An Antigravity session that registers does get its waiting mail.
 
@@ -77,6 +77,20 @@ So `agy-register.sh` is installed as a `SessionStart` + `PreInvocation` hook. Wh
 The hook and the registration both need `python3`. Without it there is no live push to agy, and `mail_check` still works. `agy` gets the message text as a command-line argument, so other local users can see it in the process list while it is being sent (up to 20 seconds).
 
 agy reads hooks at startup, so sessions that were already open when you installed register only after a restart, or if you ask them to run the script.
+
+## Receipts
+
+A push into Claude Code gets no answer, so a message that reaches a session just as it closes looks delivered. For a message that asks for work, send it with `needs_ack: true`:
+
+- After the push the file waits in `pushed/` instead of `read/`, and the text asks the receiver to call `mail_ack`.
+- `mail_ack`, a reply with `reply_to`, or reading the message with `mail_check` confirms it and moves it to `read/`. `mail_check` returns pushed messages only to a name like `claude.<name>`, because several sessions can share plain `claude`.
+- If the session it went to has ended, or was replaced as after `/clear`, the daemon pushes it into the session that the address now points to. If none is open, the message waits in the inbox and is pushed when one opens.
+- If it is still open after 10 minutes, it is pushed once more, into the same session. A repeat keeps its id and says that it is one. No message is pushed more than four times.
+- If it is still open 20 minutes after it was sent, the sender gets one message from `agent-intercom` that says so.
+
+A receipt means that the agent saw the message, not that it agrees or has done the work.
+
+The daemon looks at open messages every 30 seconds, and keeps what it did with them in `<mailbox>/receipts/`, so a restart loses nothing. Without the daemon there are no repeats and no notices. It handles only `claude`, `codex` and `gemini` names. A receiver whose server is older than this feature has no `mail_ack`; its reply counts.
 
 ## Routing
 
